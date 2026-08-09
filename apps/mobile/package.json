@@ -1,0 +1,47 @@
+{
+  "name": "@utt/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "expo-router/entry",
+  "scripts": {
+    "dev": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "build": "expo export --platform ios --platform android",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint app src",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "~57.0.8",
+    "@tanstack/react-query": "^5.101.4",
+    "@utt/ai": "workspace:*",
+    "@utt/contracts": "workspace:*",
+    "@utt/engine": "workspace:*",
+    "@utt/sdk": "workspace:*",
+    "@utt/tokens": "workspace:*",
+    "expo": "^57.0.11",
+    "expo-haptics": "^57.0.1",
+    "expo-linking": "^57.0.1",
+    "expo-router": "^57.0.11",
+    "expo-secure-store": "^57.0.1",
+    "expo-status-bar": "^57.0.1",
+    "nativewind": "^4.2.6",
+    "react": "19.2.8",
+    "react-native": "0.86.2",
+    "react-native-reanimated": "4.5.1",
+    "react-native-safe-area-context": "^5.8.1",
+    "react-native-screens": "^4.26.2",
+    "react-native-svg": "^15.15.5",
+    "react-native-worklets": "0.10.1",
+    "zod": "^4.4.3",
+    "zustand": "^5.0.14"
+  },
+  "devDependencies": {
+    "@utt/config": "workspace:*",
+    "eslint": "^9.18.0",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.3",
+    "vitest": "^2.1.8"
+  }
+}

@@ -1,0 +1,102 @@
+@import 'tailwindcss';
+@import './theme.css';
+
+/**
+ * Global styles.
+ *
+ * Deliberately small. Everything visual comes from the token layer; this file
+ * only sets the ground, the type defaults, and the two treatments that need to
+ * apply everywhere — focus visibility and tabular numerals.
+ */
+
+@layer base {
+  :root {
+    color-scheme: dark light;
+  }
+
+  html {
+    /* The lattice: a hairline grid across the whole page, at very low contrast.
+       It is the product's ground texture — a drafting table rather than a void
+       — and costs one gradient rather than an image request. */
+    background-color: var(--color-void);
+    background-image:
+      linear-gradient(
+        to right,
+        color-mix(in srgb, var(--color-lattice) 40%, transparent) 1px,
+        transparent 1px
+      ),
+      linear-gradient(
+        to bottom,
+        color-mix(in srgb, var(--color-lattice) 40%, transparent) 1px,
+        transparent 1px
+      );
+    background-size: 48px 48px;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    font-family: var(--font-body);
+    color: var(--color-chalk);
+    line-height: 1.55;
+    /* Grayscale antialiasing on a dark ground; subpixel rendering makes light
+       text on dark look bolder than it is. */
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    font-weight: 700;
+    /* The width axis is what gives the display face its character. Archivo is
+       loaded as a variable font specifically so this costs no extra request. */
+    font-stretch: 115%;
+    letter-spacing: -0.02em;
+    line-height: 1.1;
+  }
+
+  /**
+   * Numerals that must not shift width.
+   *
+   * A clock whose digits change width visibly jitters every tick, and a
+   * leaderboard whose ratings do not align is harder to scan. This is a
+   * correctness requirement dressed as typography.
+   */
+  .tabular,
+  time,
+  [data-clock],
+  [data-rating] {
+    font-family: var(--font-data);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Focus is always visible. Never removed, only styled. */
+  :focus-visible {
+    outline: 2px solid var(--color-frost);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background-color: color-mix(in srgb, var(--color-ember) 35%, transparent);
+  }
+}
+
+@layer utilities {
+  /* The active sub-board's warm halo. */
+  .spotlight {
+    box-shadow: var(--board-spotlight);
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+  }
+}

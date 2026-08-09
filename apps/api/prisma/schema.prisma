@@ -1,0 +1,615 @@
+// Ultimate Tic-Tac-Toe — database schema.
+//
+// Design principles applied throughout:
+//
+//  * **Moves, not positions.** A game stores its move list; the board is
+//    recomputed by `@utt/engine`. A stored board can rot out of sync with the
+//    moves that produced it, and there is no way to detect it. A move list
+//    cannot disagree with itself.
+//  * **Indexed for the queries we actually run.** Every index below exists for
+//    a named access path, listed in its comment. Unused indexes are write
+//    amplification, not insurance.
+//  * **Soft delete only where the law or the product needs it.** Users are
+//    anonymised rather than deleted so finished games keep referential
+//    integrity; everything else is deleted for real.
+//  * **Money-free, but audit-complete.** Every moderation action is an
+//    immutable row naming the actor, target, and reason.
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["relationJoins"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/* ── Identity ────────────────────────────────────────────────────────────── */
+
+enum Role {
+  USER
+  MODERATOR
+  ADMIN
+}
+
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+  BANNED
+  /// Self-deleted. Personal data cleared, games retained for opponents.
+  ANONYMISED
+}
+
+model User {
+  id       String @id @default(cuid())
+  /// Lowercased copy of `username`, unique. Postgres unique indexes are
+  /// case-sensitive, so without this "Player" and "player" could coexist and
+  /// impersonate each other.
+  usernameLower String @unique
+  username      String @unique
+
+  email         String?  @unique
+  emailVerified Boolean  @default(false)
+  /// Argon2id. Null for OAuth-only and guest accounts.
+  passwordHash  String?
+
+  role   Role          @default(USER)
+  status AccountStatus @default(ACTIVE)
+
+  displayName String?
+  bio         String?  @db.VarChar(280)
+  avatarUrl   String?
+  countryCode String?  @db.Char(2)
+
+  /// Guests are real server-side accounts with no credentials. They can play
+  /// and be rated provisionally, and can later be claimed by adding an email.
+  isGuest Boolean @default(false)
+
+  /// Denormalised for the presence system; authoritative value lives in Redis.
+  lastSeenAt DateTime?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  accounts        Account[]
+  sessions        Session[]
+  ratings         Rating[]
+  stats           UserStats?
+  gamesAsX        Game[]              @relation("GameX")
+  gamesAsO        Game[]              @relation("GameO")
+  achievements    UserAchievement[]
+  sentRequests    Friendship[]        @relation("FriendshipRequester")
+  receivedRequests Friendship[]       @relation("FriendshipAddressee")
+  blocksMade      Block[]             @relation("Blocker")
+  blocksReceived  Block[]             @relation("Blocked")
+  messagesSent    DirectMessage[]
+  reportsFiled    Report[]            @relation("Reporter")
+  reportsAgainst  Report[]            @relation("Reported")
+  moderationTaken ModerationAction[]  @relation("Moderator")
+  sanctions       ModerationAction[]  @relation("Target")
+  notifications   Notification[]
+  chatMessages    GameChatMessage[]
+
+  /// Leaderboards and admin search order by these.
+  @@index([status, createdAt])
+  @@index([countryCode])
+  @@map("users")
+}
+
+/// OAuth provider links, managed by Better Auth.
+model Account {
+  id                String    @id @default(cuid())
+  userId            String
+  providerId        String
+  accountId         String
+  accessToken       String?   @db.Text
+  refreshToken      String?   @db.Text
+  accessTokenExpiresAt DateTime?
+  scope             String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// One link per provider account, and fast lookup during OAuth callback.
+  @@unique([providerId, accountId])
+  @@index([userId])
+  @@map("accounts")
+}
+
+/// A signed-in device. Powers the "where am I signed in" screen and revocation.
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  /// Hash of the session token, never the token itself. A database dump must
+  /// not hand the attacker a set of working sessions.
+  tokenHash String   @unique
+  expiresAt DateTime
+  /// Derived label such as "Chrome on macOS" — never the raw user agent.
+  deviceLabel String?
+  /// Truncated to /24 (or /48 for IPv6) before storage: enough to spot session
+  /// theft from a new network, not enough to track a person's movements.
+  ipPrefix    String?
+  approximateLocation String?
+  lastActiveAt DateTime @default(now())
+  createdAt    DateTime @default(now())
+  revokedAt    DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Session list per user, and the expiry sweep.
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+/* ── Rating ──────────────────────────────────────────────────────────────── */
+
+enum GameSpeed {
+  BULLET
+  BLITZ
+  RAPID
+  CLASSICAL
+  CORRESPONDENCE
+}
+
+/// One Glicko-2 rating per player per speed bucket.
+model Rating {
+  id     String    @id @default(cuid())
+  userId String
+  speed  GameSpeed
+
+  /// Displayed rating.
+  rating      Float @default(1500)
+  /// Rating deviation. Starts high and narrows with games played.
+  deviation   Float @default(350)
+  volatility  Float @default(0.06)
+  gamesPlayed Int   @default(0)
+  peak        Int   @default(1500)
+
+  /// Hidden matchmaking rating. Diverges from `rating` deliberately: it updates
+  /// on every game including unrated ones, so matchmaking stays accurate for
+  /// players who mostly play casually, and so sandbagging the public rating
+  /// does not buy easier opponents.
+  mmr Float @default(1500)
+
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, speed])
+  /// Leaderboard: top N by rating within a speed.
+  @@index([speed, rating(sort: Desc)])
+  @@map("ratings")
+}
+
+model UserStats {
+  userId String @id
+
+  gamesPlayed   Int @default(0)
+  wins          Int @default(0)
+  losses        Int @default(0)
+  draws         Int @default(0)
+  currentStreak Int @default(0)
+  longestStreak Int @default(0)
+  totalMoves    Int @default(0)
+  totalPlayTimeSeconds Int @default(0)
+
+  /// Most-played first move, in engine notation. Recomputed on game end.
+  favoriteOpening String?
+
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_stats")
+}
+
+/* ── Games ───────────────────────────────────────────────────────────────── */
+
+enum GameMode {
+  QUICK_MATCH
+  RANKED
+  PRIVATE
+  AI
+  LOCAL
+  TOURNAMENT
+}
+
+enum GameStatus {
+  /// Private room created, waiting for the second player.
+  PENDING
+  IN_PROGRESS
+  X_WON
+  O_WON
+  DRAW
+  /// Voided by a moderator; excluded from stats and ratings.
+  ABORTED
+}
+
+enum GameEndReason {
+  LINE
+  BOARD_FULL
+  RESIGNATION
+  TIMEOUT
+  ABANDONMENT
+  AGREEMENT
+  ADMIN_VOID
+}
+
+enum AiDifficulty {
+  BEGINNER
+  CASUAL
+  SKILLED
+  EXPERT
+  MASTER
+}
+
+model Game {
+  id   String   @id @default(cuid())
+  mode GameMode
+  speed GameSpeed
+  rated Boolean @default(false)
+
+  /// Null for the AI seat and for the second seat of a pending private room.
+  playerXId String?
+  playerOId String?
+  /// Set when the corresponding seat is a bot. Always surfaced in the UI.
+  aiDifficulty AiDifficulty?
+
+  status     GameStatus    @default(PENDING)
+  endReason  GameEndReason?
+  /// Redundant with `status`, but makes "did this user win" a single indexed
+  /// comparison instead of a CASE over status plus seat.
+  winnerId   String?
+
+  /// Time control, stored decomposed so queries can filter on it.
+  initialSeconds   Int?
+  incrementSeconds Int?
+  daysPerMove      Int?
+
+  /// Remaining clock at the last committed move, in milliseconds.
+  clockXMs Int?
+  clockOMs Int?
+
+  /// Engine hash of the final position. Lets a stored game be verified against
+  /// a replay of its own move list without recomputing from scratch.
+  finalPositionHash String?
+
+  /// Join code for private rooms. Null otherwise.
+  joinCode String? @unique
+
+  /// Ratings before the game, captured at start so a later rating change cannot
+  /// rewrite history in the game record.
+  ratingXBefore Int?
+  ratingOBefore Int?
+  ratingXDelta  Int?
+  ratingODelta  Int?
+
+  startedAt DateTime  @default(now())
+  endedAt   DateTime?
+
+  playerX  User?  @relation("GameX", fields: [playerXId], references: [id], onDelete: SetNull)
+  playerO  User?  @relation("GameO", fields: [playerOId], references: [id], onDelete: SetNull)
+  moves    Move[]
+  chat     GameChatMessage[]
+  reports  Report[]
+
+  /// Match history for a profile, newest first. Two indexes rather than one
+  /// composite because a player occupies either seat and Postgres cannot use a
+  /// single index for an OR across two columns.
+  @@index([playerXId, startedAt(sort: Desc)])
+  @@index([playerOId, startedAt(sort: Desc)])
+  /// The "games in progress" sweep for reconnection and abandonment timers.
+  @@index([status, startedAt])
+  /// Spectator browsing: live games by speed.
+  @@index([status, speed, startedAt(sort: Desc)])
+  @@map("games")
+}
+
+/// One half-move. The authoritative record of everything that happened.
+model Move {
+  id     String @id @default(cuid())
+  gameId String
+  /// 1-based half-move number. Unique per game, which is what makes replaying
+  /// deterministic and makes a duplicate insert impossible.
+  ply    Int
+  /// 0..8 sub-board and 0..8 cell. Two small ints beat a string here: the
+  /// analysis queries aggregate over them.
+  board  Int    @db.SmallInt
+  cell   Int    @db.SmallInt
+  /// Milliseconds the mover spent, measured server-side.
+  elapsedMs Int
+  /// Legal options the mover had. 1 means the move was forced — the cheapest
+  /// possible signal for "do not call this a brilliancy" in analysis.
+  options   Int  @db.SmallInt
+
+  createdAt DateTime @default(now())
+
+  game Game @relation(fields: [gameId], references: [id], onDelete: Cascade)
+
+  /// Replay reads every move of one game in order; this index serves it and
+  /// simultaneously enforces that a ply cannot be written twice.
+  @@unique([gameId, ply])
+  @@map("moves")
+}
+
+model GameChatMessage {
+  id       String   @id @default(cuid())
+  gameId   String
+  senderId String?
+  body     String   @db.VarChar(500)
+  sentAt   DateTime @default(now())
+  /// Set when moderation removes a message. Kept, not deleted, so a report
+  /// about it can still be reviewed.
+  redactedAt DateTime?
+
+  game   Game  @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  sender User? @relation(fields: [senderId], references: [id], onDelete: SetNull)
+
+  @@index([gameId, sentAt])
+  @@map("game_chat_messages")
+}
+
+/* ── Social ──────────────────────────────────────────────────────────────── */
+
+enum FriendshipStatus {
+  PENDING
+  ACCEPTED
+}
+
+model Friendship {
+  id          String           @id @default(cuid())
+  requesterId String
+  addresseeId String
+  status      FriendshipStatus @default(PENDING)
+  createdAt   DateTime         @default(now())
+  respondedAt DateTime?
+
+  requester User @relation("FriendshipRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  addressee User @relation("FriendshipAddressee", fields: [addresseeId], references: [id], onDelete: Cascade)
+
+  /// One relationship per ordered pair. The service normalises direction before
+  /// writing so A→B and B→A cannot both exist as separate pending requests.
+  @@unique([requesterId, addresseeId])
+  @@index([addresseeId, status])
+  @@index([requesterId, status])
+  @@map("friendships")
+}
+
+/// A one-way block. Deliberately not symmetric: being blocked should not reveal
+/// itself by also hiding the blocker from the blocked user's friend list.
+model Block {
+  id        String   @id @default(cuid())
+  blockerId String
+  blockedId String
+  createdAt DateTime @default(now())
+
+  blocker User @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@unique([blockerId, blockedId])
+  /// Checked on every message and invite; must be an index hit.
+  @@index([blockedId])
+  @@map("blocks")
+}
+
+model DirectMessage {
+  id             String   @id @default(cuid())
+  conversationId String
+  senderId       String
+  body           String   @db.VarChar(500)
+  sentAt         DateTime @default(now())
+  readAt         DateTime?
+
+  sender User @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  /// Conversation view, newest first.
+  @@index([conversationId, sentAt(sort: Desc)])
+  @@map("direct_messages")
+}
+
+/* ── Achievements ────────────────────────────────────────────────────────── */
+
+enum AchievementTier {
+  BRONZE
+  SILVER
+  GOLD
+  PLATINUM
+}
+
+/// Achievement definitions live in the database rather than in code so that new
+/// ones can be added without a deploy, and so the admin panel can see the
+/// catalogue. The *rules* stay in code; this is the metadata.
+model Achievement {
+  id          String          @id @default(cuid())
+  key         String          @unique
+  name        String
+  description String
+  tier        AchievementTier
+  iconKey     String
+  /// Hidden until earned. Shown as "???" in the list.
+  secret      Boolean         @default(false)
+  /// Goal for accumulating achievements; null for one-shot ones.
+  target      Int?
+  createdAt   DateTime        @default(now())
+
+  unlocks UserAchievement[]
+
+  @@map("achievements")
+}
+
+model UserAchievement {
+  id            String   @id @default(cuid())
+  userId        String
+  achievementId String
+  progress      Int      @default(0)
+  unlockedAt    DateTime?
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  achievement Achievement @relation(fields: [achievementId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, achievementId])
+  /// Profile page: this user's unlocked achievements, most recent first.
+  @@index([userId, unlockedAt(sort: Desc)])
+  @@map("user_achievements")
+}
+
+/* ── Notifications ───────────────────────────────────────────────────────── */
+
+enum NotificationKind {
+  FRIEND_REQUEST
+  GAME_INVITE
+  ACHIEVEMENT_UNLOCKED
+  RANK_CHANGED
+  GAME_YOUR_TURN
+  SYSTEM
+}
+
+model Notification {
+  id     String           @id @default(cuid())
+  userId String
+  kind   NotificationKind
+  title  String
+  body   String
+  /// In-app route only. Storing an absolute URL here would turn every
+  /// notification into an open-redirect primitive.
+  href   String?
+  readAt DateTime?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// The unread badge and the notification drawer.
+  @@index([userId, readAt, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+/* ── Moderation ──────────────────────────────────────────────────────────── */
+
+enum ReportReason {
+  CHEATING
+  STALLING
+  ABUSIVE_CHAT
+  OFFENSIVE_USERNAME
+  SANDBAGGING
+  WIN_TRADING
+  OTHER
+}
+
+enum ReportStatus {
+  OPEN
+  UNDER_REVIEW
+  ACTIONED
+  DISMISSED
+}
+
+model Report {
+  id             String       @id @default(cuid())
+  reporterId     String
+  reportedUserId String
+  gameId         String?
+  reason         ReportReason
+  detail         String?      @db.VarChar(1000)
+  status         ReportStatus @default(OPEN)
+  resolvedAt     DateTime?
+  createdAt      DateTime     @default(now())
+
+  reporter     User  @relation("Reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  reportedUser User  @relation("Reported", fields: [reportedUserId], references: [id], onDelete: Cascade)
+  game         Game? @relation(fields: [gameId], references: [id], onDelete: SetNull)
+
+  /// The moderation queue: open reports, oldest first.
+  @@index([status, createdAt])
+  /// "How many reports does this account have" — the primary triage signal.
+  @@index([reportedUserId, createdAt(sort: Desc)])
+  @@map("reports")
+}
+
+enum ModerationActionType {
+  WARN
+  MUTE
+  SUSPEND
+  BAN
+  UNBAN
+  VOID_GAME
+  RESET_RATING
+}
+
+/// Append-only audit log. Rows are never updated or deleted: an audit trail
+/// that can be edited is not an audit trail (OWASP A09).
+model ModerationAction {
+  id          String               @id @default(cuid())
+  moderatorId String
+  targetId    String
+  action      ModerationActionType
+  /// Required by the API schema. An action without a stated reason cannot be
+  /// reviewed on appeal.
+  reason      String               @db.VarChar(500)
+  expiresAt   DateTime?
+  relatedReportId String?
+  createdAt   DateTime             @default(now())
+
+  moderator User @relation("Moderator", fields: [moderatorId], references: [id], onDelete: Restrict)
+  target    User @relation("Target", fields: [targetId], references: [id], onDelete: Cascade)
+
+  /// A user's sanction history, and the sweep that lifts expired suspensions.
+  @@index([targetId, createdAt(sort: Desc)])
+  @@index([expiresAt])
+  @@map("moderation_actions")
+}
+
+/* ── Future: tournaments ─────────────────────────────────────────────────── */
+
+/// Present but unused. Included now because the alternative — bolting
+/// tournaments on later — usually forces a Game schema change, and changing a
+/// table with millions of rows is far more expensive than carrying an empty one.
+enum TournamentFormat {
+  SINGLE_ELIMINATION
+  DOUBLE_ELIMINATION
+  SWISS
+  ARENA
+}
+
+enum TournamentStatus {
+  DRAFT
+  REGISTRATION
+  RUNNING
+  FINISHED
+  CANCELLED
+}
+
+model Tournament {
+  id          String           @id @default(cuid())
+  name        String
+  description String?
+  format      TournamentFormat
+  status      TournamentStatus @default(DRAFT)
+  speed       GameSpeed
+  maxPlayers  Int
+  startsAt    DateTime
+  createdAt   DateTime         @default(now())
+
+  entries TournamentEntry[]
+
+  @@index([status, startsAt])
+  @@map("tournaments")
+}
+
+model TournamentEntry {
+  id           String   @id @default(cuid())
+  tournamentId String
+  userId       String
+  seed         Int?
+  score        Float    @default(0)
+  eliminatedAt DateTime?
+  joinedAt     DateTime @default(now())
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+
+  @@unique([tournamentId, userId])
+  @@index([tournamentId, score(sort: Desc)])
+  @@map("tournament_entries")
+}

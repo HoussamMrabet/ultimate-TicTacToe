@@ -1,0 +1,102 @@
+name: ultimate-tictactoe
+
+# Local development stack.
+#
+# Postgres and Redis are the only services you need running to develop against;
+# the API and web app run on the host with hot reload, which is dramatically
+# faster than rebuilding a container on every save. `docker compose --profile
+# full up` additionally runs the built API and web images, which is what CI and
+# a smoke test of the production images use.
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: utt
+      POSTGRES_PASSWORD: utt_local_dev_only
+      POSTGRES_DB: utt
+      # Enables checksums so silent page corruption is detected rather than
+      # served. Cheap, and cannot be turned on later without a dump/restore.
+      POSTGRES_INITDB_ARGS: '--data-checksums'
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U utt -d utt']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # `appendonly` so a restart does not silently drop the matchmaking queue and
+    # every rate-limit window mid-session.
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    profiles: ['full']
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://utt:utt_local_dev_only@postgres:5432/utt
+      REDIS_URL: redis://redis:6379
+      AUTH_SECRET: local_development_secret_at_least_32_chars
+      AUTH_URL: http://localhost:4000
+      CORS_ORIGINS: http://localhost:3000
+    ports:
+      - '4000:4000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "require('node:http').get('http://127.0.0.1:4000/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  web:
+    profiles: ['full']
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:4000
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+    ports:
+      - '3000:3000'
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  redis-data:

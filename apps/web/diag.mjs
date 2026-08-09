@@ -1,0 +1,13 @@
+import { chromium } from '@playwright/test';
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+page.on('console', m => console.log('CONSOLE:', m.type(), m.text().slice(0,300)));
+page.on('pageerror', e => console.log('PAGEERROR:', e.message.slice(0,400)));
+const resp = await page.goto('http://localhost:3131/play/local', { waitUntil: 'networkidle' });
+console.log('status', resp.status());
+await page.waitForTimeout(1500);
+const html = await page.content();
+console.log('has data-board:', html.includes('data-board'));
+console.log('body length:', html.length);
+console.log('BODY SNIPPET:', html.slice(html.indexOf('<body'), html.indexOf('<body')+700));
+await browser.close();

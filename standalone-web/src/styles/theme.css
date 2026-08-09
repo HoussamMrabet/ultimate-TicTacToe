@@ -1,0 +1,145 @@
+/**
+ * Tailwind v4 theme.
+ *
+ * Mirrors `src/index.ts`. Tailwind v4 is CSS-first, so the tokens have to exist
+ * as CSS custom properties for utilities like `bg-void` to be generated; the TS
+ * module is what React Native and motion code read. `tokens.test.ts` asserts
+ * the two stay in step, so a value changed in one file and not the other fails
+ * CI rather than drifting silently.
+ */
+
+@theme {
+  /* Colour — dark theme is the default, not an override. */
+  --color-void: #070a12;
+  --color-slate: #0f1522;
+  --color-steel: #151d2e;
+  --color-lattice: #1e2839;
+  --color-ash: #7a889f;
+  --color-chalk: #e8ecf4;
+  --color-ember: #ff8a3d;
+  --color-frost: #4dd8e6;
+  --color-mint: #3ddc97;
+  --color-rust: #ff5c5c;
+  --color-gold: #f4c361;
+
+  /* Type */
+  /* The *-loaded variables are set by next/font, which self-hosts the faces
+     and supplies a size-matched fallback. The literal names after them keep
+     React Native and any non-Next consumer working from the same tokens. */
+  --font-display: var(--font-display-loaded), 'Archivo', system-ui, sans-serif;
+  --font-body: var(--font-body-loaded), 'Inter', system-ui, -apple-system, sans-serif;
+  --font-data: var(--font-data-loaded), 'JetBrains Mono', ui-monospace, Menlo, monospace;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --text-3xl: 2.25rem;
+  --text-4xl: 3rem;
+  --text-5xl: 4rem;
+
+  /* Space */
+  --spacing: 0.25rem;
+
+  /* Radius */
+  --radius-sm: 0.25rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
+
+  /* Elevation */
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-md: 0 4px 12px rgb(0 0 0 / 0.45);
+  --shadow-lg: 0 12px 32px rgb(0 0 0 / 0.5);
+
+  /* Breakpoints */
+  --breakpoint-sm: 40rem;
+  --breakpoint-md: 48rem;
+  --breakpoint-lg: 64rem;
+  --breakpoint-xl: 80rem;
+  --breakpoint-2xl: 96rem;
+}
+
+/**
+ * Light theme.
+ *
+ * A remap, not an inversion: `ember` and `frost` are darkened because their
+ * dark-theme values fail AA contrast on a pale ground. `next-themes` sets
+ * `class="light"` on <html>, and the media query covers the pre-hydration
+ * paint so the first frame is never the wrong theme.
+ */
+@media (prefers-color-scheme: light) {
+  :root:not(.dark) {
+    --color-void: #f5f7fb;
+    --color-slate: #ffffff;
+    --color-steel: #edf1f7;
+    --color-lattice: #d3dae6;
+    --color-ash: #5c6980;
+    --color-chalk: #0b1020;
+    --color-ember: #c2560b;
+    --color-frost: #0e7c8c;
+    --color-mint: #0f7a4e;
+    --color-rust: #c22b2b;
+    --color-gold: #8a6410;
+  }
+}
+
+:root.light {
+  --color-void: #f5f7fb;
+  --color-slate: #ffffff;
+  --color-steel: #edf1f7;
+  --color-lattice: #d3dae6;
+  --color-ash: #5c6980;
+  --color-chalk: #0b1020;
+  --color-ember: #c2560b;
+  --color-frost: #0e7c8c;
+  --color-mint: #0f7a4e;
+  --color-rust: #c22b2b;
+  --color-gold: #8a6410;
+}
+
+/**
+ * Board lighting and depth.
+ *
+ * Kept outside `@theme` because these are composite values the board reads
+ * directly rather than utilities Tailwind should generate a class for.
+ */
+:root {
+  --board-spotlight: 0 0 0 1px rgb(255 138 61 / 0.45), 0 0 32px -4px rgb(255 138 61 / 0.35);
+  --board-inactive-opacity: 0.42;
+  --board-inactive-scale: 0.965;
+  --board-inactive-saturation: 0.55;
+  --board-closed-opacity: 0.3;
+
+  --duration-instant: 120ms;
+  --duration-fast: 200ms;
+  --duration-base: 320ms;
+  --duration-slow: 500ms;
+}
+
+/**
+ * Reduced motion.
+ *
+ * Collapses transitions to near-zero rather than removing them, so state
+ * changes still register. GSAP timelines check the same preference through
+ * `gsap.matchMedia()`; this block covers CSS transitions only.
+ */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-instant: 1ms;
+    --duration-fast: 1ms;
+    --duration-base: 1ms;
+    --duration-slow: 1ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
